@@ -6,6 +6,8 @@
 uint64_t rv_pmp_count = 0;
 uint64_t rv_pmp_grain = 0;
 
+bool rv_enable_svinval = false;
+bool rv_enable_zcb = false;
 bool rv_enable_zfinx = false;
 bool rv_enable_rvc = true;
 bool rv_enable_next = false;
@@ -14,7 +16,7 @@ bool rv_enable_fdext = true;
 bool rv_enable_vext = true;
 
 bool rv_enable_dirty_update = false;
-bool rv_enable_misaligned = true;
+bool rv_enable_misaligned = false;
 bool rv_mtval_has_illegal_inst_bits = false;
 bool rv_enable_writable_fiom = true;
 
@@ -42,22 +44,13 @@ uint64_t rv_16_random_bits(void)
 uint64_t rv_clint_base = UINT64_C(0x2000000);
 uint64_t rv_clint_size = UINT64_C(0xc0000);
 
-uint64_t rv_uart_base = UINT64_C(0x10000000);
-uint64_t rv_uart_size = UINT64_C(0x100);
-
 uint64_t rv_htif_tohost = UINT64_C(0x80001000);
 uint64_t rv_insns_per_tick = UINT64_C(100);
 
 int term_fd = 1; // set during startup
-extern bool have_newline;
 void plat_term_write_impl(char c)
 {
   if (write(term_fd, &c, sizeof(c)) < 0) {
     fprintf(stderr, "Unable to write to terminal!\n");
   }
-  /* Trace output always goes to stdout. If the terminal is also going to stdout
-   * we try to separate them by inserting new lines before trace output when
-   * necessary (see riscv_prelude.c). */
-  if (term_fd == 1)
-    have_newline = c == '\n';
 }

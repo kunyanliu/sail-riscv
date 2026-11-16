@@ -11,6 +11,8 @@
 extern uint64_t rv_pmp_count;
 extern uint64_t rv_pmp_grain;
 
+extern bool rv_enable_svinval;
+extern bool rv_enable_zcb;
 extern bool rv_enable_zfinx;
 extern bool rv_enable_rvc;
 extern bool rv_enable_next;
@@ -33,9 +35,6 @@ extern uint64_t rv_16_random_bits(void);
 
 extern uint64_t rv_clint_base;
 extern uint64_t rv_clint_size;
-
-extern uint64_t rv_uart_base;
-extern uint64_t rv_uart_size;
 
 extern uint64_t rv_htif_tohost;
 extern uint64_t rv_insns_per_tick;

@@ -48,6 +48,8 @@ function is_CSR_defined (csr : csreg, p : Privilege) -> bool =
     0x3C @ idx : bits(4) => p == Machine & sys_pmp_count() > unsigned(0b01 @ idx),
     0x3D @ idx : bits(4) => p == Machine & sys_pmp_count() > unsigned(0b10 @ idx),
     0x3E @ idx : bits(4) => p == Machine & sys_pmp_count() > unsigned(0b11 @ idx),
+    0x747 => p == Machine & sys_pmp_count() > 0, // mseccfg
+    0x757 => p == Machine & (sizeof(xlen) == 32) & sys_pmp_count() > 0, // mseccfgh
     0xB00 => p == Machine, // mcycle
     0xB02 => p == Machine, // minstret
 
@@ -266,25 +268,16 @@ function dispatchInterrupt(priv : Privilege) -> option((InterruptType, Privilege
   /* If we don't have different privilege levels, we don't need to check delegation.
    * Absence of U-mode implies absence of S-mode.
    */
-  if not(haveUsrMode()) | (not(haveSupMode()) & not(haveNExt())) then {
-    assert(priv == Machine, "invalid current privilege");
-    if mstatus[MIE] == 0b1 then {
-      let enabled_pending = mip.bits & mie.bits;
-      match findPendingInterrupt(enabled_pending) {
-        Some(i) => let r = (i, Machine) in Some(r),
-        None()  => None()
-      }
-    } else {
-      None()
+  assert(priv == Machine, "invalid current privilege");
+  /* CHERIoT sail-riscv 4b215f1: honour mstatus.MIE in the M-only case. */
+  if mstatus[MIE] == 0b1 then {
+    let enabled_pending = mip.bits & mie.bits;
+    match findPendingInterrupt(enabled_pending) {
+      Some(i) => let r = (i, Machine) in Some(r),
+      None()  => None()
     }
   } else {
-    match getPendingSet(priv) {
-      None()      => None(),
-      Some(ip, p) => match findPendingInterrupt(ip) {
-                       None()  => None(),
-                       Some(i) => let r = (i, p) in Some(r)
-                     }
-    }
+    None()
   }
 }
 
@@ -292,9 +285,7 @@ function dispatchInterrupt(priv : Privilege) -> option((InterruptType, Privilege
 
 union ctl_result = {
   CTL_TRAP : sync_exception,
-  CTL_SRET : unit,
-  CTL_MRET : unit,
-  CTL_URET : unit
+  CTL_MRET : unit
 }
 
 /* trap value */
@@ -318,9 +309,15 @@ $endif
 
 /* handle exceptional ctl flow by updating nextPC and operating privilege */
 
+/* FV only: set whenever trap_handler runs, cleared by the SV spec entry point.
+ * Replaces the mstack_cause sentinel that the fv2 harness used with lowRISC's
+ * Ibex NMI/MStack registers (bffa52d, not ported). */
+register spec_trap : bool
+
 function trap_handler(del_priv : Privilege, intr : bool, c : exc_code, pc : xlenbits, info : option(xlenbits), ext : option(ext_exception))
                      -> xlenbits = {
   rvfi_trap();
+  spec_trap = true;
   if   get_config_print_platform()
   then print_platform("handling " ^ (if intr then "int#" else "exc#")
                       ^ BitStr(c) ^ " at priv " ^ to_str(del_priv)
@@ -348,51 +345,8 @@ function trap_handler(del_priv : Privilege, intr : bool, c : exc_code, pc : xlen
 
        prepare_trap_vector(del_priv, mcause)
     },
-    Supervisor => {
-       assert (haveSupMode(), "no supervisor mode present for delegation");
-
-       scause[IsInterrupt] = bool_to_bits(intr);
-       scause[Cause]       = zero_extend(c);
-
-       mstatus[SPIE] = mstatus[SIE];
-       mstatus[SIE]  = 0b0;
-       mstatus[SPP]  = match cur_privilege {
-                           User => 0b0,
-                           Supervisor => 0b1,
-                           Machine => internal_error(__FILE__, __LINE__, "invalid privilege for s-mode trap")
-                         };
-       stval           = tval(info);
-       sepc            = pc;
-
-       cur_privilege   = del_priv;
-
-       handle_trap_extension(del_priv, pc, ext);
-
-       if   get_config_print_reg()
-       then print_reg("CSR mstatus <- " ^ BitStr(mstatus.bits));
-
-       prepare_trap_vector(del_priv, scause)
-    },
-    User => {
-       assert(haveUsrMode(), "no user mode present for delegation");
-
-       ucause[IsInterrupt] = bool_to_bits(intr);
-       ucause[Cause]       = zero_extend(c);
-
-       mstatus[UPIE] = mstatus[UIE];
-       mstatus[UIE]  = 0b0;
-       utval           = tval(info);
-       uepc            = pc;
-
-       cur_privilege   = del_priv;
-
-       handle_trap_extension(del_priv, pc, ext);
-
-       if   get_config_print_reg()
-       then print_reg("CSR mstatus <- " ^ BitStr(mstatus.bits));
-
-       prepare_trap_vector(del_priv, ucause)
-    }
+    Supervisor => internal_error(__FILE__, __LINE__, "invalid priv"),
+    User => internal_error(__FILE__, __LINE__, "invalid priv")
   };
 }
 
@@ -422,38 +376,6 @@ function exception_handler(cur_priv : Privilege, ctl : ctl_result,
 
       cancel_reservation();
       prepare_xret_target(Machine) & pc_alignment_mask()
-    },
-    (_, CTL_SRET())  => {
-      let prev_priv   = cur_privilege;
-      mstatus[SIE]  = mstatus[SPIE];
-      mstatus[SPIE] = 0b1;
-      cur_privilege   = if mstatus[SPP] == 0b1 then Supervisor else User;
-      mstatus[SPP]  = 0b0;
-      if   cur_privilege != Machine
-      then mstatus[MPRV] = 0b0;
-
-      if   get_config_print_reg()
-      then print_reg("CSR mstatus <- " ^ BitStr(mstatus.bits));
-      if   get_config_print_platform()
-      then print_platform("ret-ing from " ^ to_str(prev_priv)
-                          ^ " to " ^ to_str(cur_privilege));
-
-      cancel_reservation();
-      prepare_xret_target(Supervisor) & pc_alignment_mask()
-    },
-    (_, CTL_URET())  => {
-      let prev_priv   = cur_privilege;
-      mstatus[UIE]  = mstatus[UPIE];
-      mstatus[UPIE] = 0b1;
-      cur_privilege   = User;
-
-      if   get_config_print_reg()
-      then print_reg("CSR mstatus <- " ^ BitStr(mstatus.bits));
-      if   get_config_print_platform()
-      then print_platform("ret-ing from " ^ to_str(prev_priv) ^ " to " ^ to_str(cur_privilege));
-
-      cancel_reservation();
-      prepare_xret_target(User) & pc_alignment_mask()
     }
   }
 }
@@ -477,24 +399,17 @@ function handle_interrupt(i : InterruptType, del_priv : Privilege) -> unit =
 
 /* state state initialization */
 
-$ifdef RVFI_DII
-function init_mcycle_lfsr() -> unit = rvfi_mcycle_lfsr = 0xdeadbeef
-$else
-function init_mcycle_lfsr() -> unit = ()
-$endif
-
 function init_sys() -> unit = {
   cur_privilege = Machine;
 
   mhartid     = zero_extend(0b0);
 
   misa[MXL] = arch_to_bits(if sizeof(xlen) == 32 then RV32 else RV64);
+  /* CHERIoT sail-riscv 64eadbb/c7ed9c4: E (not I) per rv32e_register_file, no A, U or S. */
   misa[A]   = 0b0;                             /* atomics */
   misa[C]   = bool_to_bits(sys_enable_rvc());  /* RVC */
   misa[I]   = bool_to_bits(not(rv32e_register_file));
   misa[E]   = bool_to_bits(rv32e_register_file);
-  /*misa[I]   = 0b0; */                            /* base integer ISA */
-  /*misa[E]   = 0b1; */
   misa[M]   = 0b1;                             /* integer multiply/divide */
   misa[U]   = 0b0;                             /* user-mode */
   misa[S]   = 0b0;                             /* supervisor-mode */
@@ -505,15 +420,13 @@ function init_sys() -> unit = {
 
   /* We currently support both F and D */
   misa[F]   = bool_to_bits(sys_enable_fdext());      /* single-precision */
-  misa[D]   = if   sizeof(flen) >= 64
-                then bool_to_bits(sys_enable_fdext())  /* double-precision */
-                else 0b0;
+  misa[D]   = 0b0;
 
   mstatus = set_mstatus_SXL(mstatus, misa[MXL]);
   mstatus = set_mstatus_UXL(mstatus, misa[MXL]);
   mstatus[SD]   = 0b0;
-
-  mstatus[MPP]  = 0b11;
+  /* CHERIoT sail-riscv cf541be: MPP resets to M. */
+  mstatus[MPP] = 0b11;
 
   /* set to little-endian mode */
   if sizeof(xlen) == 64 then {
@@ -525,7 +438,7 @@ function init_sys() -> unit = {
   mie.bits     = zero_extend(0b0);
   mideleg.bits = zero_extend(0b0);
   medeleg.bits = zero_extend(0b0);
-  /* mtvec.bits   = zero_extend(0b0); */
+  /* CHERIoT sail-riscv 122bcb8: mtvec reset value for the mini trap handler. */
   mtvec.bits   = zero_extend(0x807f0000);
   mcause.bits  = zero_extend(0b0);
   mepc            = zero_extend(0b0);
@@ -533,7 +446,6 @@ function init_sys() -> unit = {
   mscratch        = zero_extend(0b0);
 
   mcycle          = zero_extend(0b0);
-  init_mcycle_lfsr();
   mtime           = zero_extend(0b0);
 
   mcounteren.bits = zero_extend(0b0);
@@ -543,25 +455,6 @@ function init_sys() -> unit = {
 
   menvcfg.bits = zero_extend(0b0);
   senvcfg.bits = zero_extend(0b0);
-  /* initialize vector csrs */
-  elen               = 0b1; /* ELEN=64 as the common case */
-  vlen               = 0b0100; /* VLEN=512 as a default value */
-  vlenb              = to_bits(sizeof(xlen), 2 ^ (get_vlen_pow() - 3)); /* vlenb holds the constant value VLEN/8 */
-  /* VLEN value needs to be manually changed currently.
-   * See riscv_vlen.sail for details.
-   */
-  vstart             = zero_extend(0b0);
-  vxsat              = 0b0;
-  vxrm               = 0b00;
-  vcsr[vxrm]       = vxrm;
-  vcsr[vxsat]      = vxsat;
-  vl                 = zero_extend(0b0);
-  vtype[vill]      = 0b1;
-  vtype[reserved]  = zero_extend(0b0);
-  vtype[vma]       = 0b0;
-  vtype[vta]       = 0b0;
-  vtype[vsew]      = 0b000;
-  vtype[vlmul]     = 0b000;
 
   // PMP's L and A fields are set to 0 on reset.
   init_pmp();
@@ -575,17 +468,5 @@ function init_sys() -> unit = {
 
 union MemoryOpResult ('a : Type) = {
   MemValue     : 'a,
-  MemException : ExceptionType
-}
-
-val MemoryOpResult_add_meta : forall ('t : Type). (MemoryOpResult('t), mem_meta) -> MemoryOpResult(('t, mem_meta))
-function MemoryOpResult_add_meta(r, m) = match r {
-  MemValue(v)     => MemValue(v, m),
-  MemException(e) => MemException(e)
-}
-
-val MemoryOpResult_drop_meta : forall ('t : Type). MemoryOpResult(('t, mem_meta)) -> MemoryOpResult('t)
-function MemoryOpResult_drop_meta(r) = match r {
-  MemValue(v, m)  => MemValue(v),
-  MemException(e) => MemException(e)
+  MemException : (bits(32), ExceptionType)
 }

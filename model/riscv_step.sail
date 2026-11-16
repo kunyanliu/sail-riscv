@@ -6,15 +6,6 @@
 /*  SPDX-License-Identifier: BSD-2-Clause                                                */
 /*=======================================================================================*/
 
-function try_execute (x : ast) -> Retired = {
-  try {
-    execute(x)
-  } catch {
-    Error_not_rv32e_register() => { handle_illegal(); RETIRE_FAIL },
-    e => throw e /* Rethrow other execptions */
-  }
-}
-
 /* The emulator fetch-execute-interrupt dispatch loop. */
 
 /* returns whether to increment the step count in the trace */
@@ -35,15 +26,14 @@ function step(step_no : int) -> bool = {
   let (retired, stepped) : (Retired, bool) =
     match dispatchInterrupt(cur_privilege) {
       Some(intr, priv) => {
-        if get_config_print_instr() | get_config_print_exception()
-        then print("Handling interrupt PC=" ^ BitStr(PC) ^ " IRQ=" ^ BitStr(interruptType_to_bits(intr)));
+        if   get_config_print_instr()
+        then print_bits("Handling interrupt: ", interruptType_to_bits(intr));
         handle_interrupt(intr, priv);
         (RETIRE_FAIL, false)
       },
       None() => {
         /* the extension hook interposes on the fetch result */
-        let f : FetchResult = ext_fetch_hook(fetch());
-        match f {
+        match ext_fetch_hook(fetch()) {
           /* extension error */
           F_Ext_Error(e)   => {
             ext_handle_fetch_check_error(e);
@@ -56,6 +46,7 @@ function step(step_no : int) -> bool = {
           },
           /* non-error cases: */
           F_RVC(h) => {
+            sail_instr_announce(h);
             instbits = zero_extend(h);
             let ast = ext_decode_compressed(h);
             if   get_config_print_instr()
@@ -65,13 +56,14 @@ function step(step_no : int) -> bool = {
             /* check for RVC once here instead of every RVC execute clause. */
             if haveRVC() then {
               nextPC = PC + 2;
-              (try_execute(ast), true)
-             } else {
+              (execute(ast), true)
+            } else {
               handle_illegal();
               (RETIRE_FAIL, true)
-             }
+            }
           },
           F_Base(w) => {
+            sail_instr_announce(w);
             instbits = zero_extend(w);
             let ast = ext_decode(w);
             if   get_config_print_instr()
@@ -79,7 +71,7 @@ function step(step_no : int) -> bool = {
               print_instr("[" ^ dec_str(step_no) ^ "] [" ^ to_str(cur_privilege) ^ "]: " ^ BitStr(PC) ^ " (" ^ BitStr(w) ^ ") " ^ to_str(ast));
             };
             nextPC = PC + 4;
-            (try_execute(ast), true)
+            (execute(ast), true)
           }
         }
       }
@@ -105,7 +97,10 @@ function loop () : unit -> unit = {
   step_no : int = 0;
   while not(htif_done) do {
     let stepped = step(step_no);
-    if stepped then step_no = step_no + 1;
+    if stepped then {
+      step_no = step_no + 1;
+      sail_end_cycle()
+    };
 
     /* check htif exit */
     if htif_done then {

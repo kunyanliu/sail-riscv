@@ -84,6 +84,10 @@ val sys_enable_writable_misa = {c: "sys_enable_writable_misa", ocaml: "Platform.
 val sys_enable_rvc = {c: "sys_enable_rvc", ocaml: "Platform.enable_rvc", _: "sys_enable_rvc"} : unit -> bool
 /* whether misa.{f,d} were enabled at boot */
 val sys_enable_fdext = {c: "sys_enable_fdext", ocaml: "Platform.enable_fdext", _: "sys_enable_fdext"} : unit -> bool
+/* whether Svinval was enabled at boot */
+val sys_enable_svinval = {c: "sys_enable_svinval", ocaml: "Platform.enable_svinval", _: "sys_enable_svinval"} : unit -> bool
+/* whether Zcb was enabled at boot */
+val sys_enable_zcb = {c: "sys_enable_zcb", ocaml: "Platform.enable_zcb", _: "sys_enable_zcb"} : unit -> bool
 /* whether zfinx was enabled at boot */
 val sys_enable_zfinx = {c: "sys_enable_zfinx", ocaml: "Platform.enable_zfinx", _: "sys_enable_zfinx"} : unit -> bool
 /* whether the N extension was enabled at boot */
@@ -157,8 +161,27 @@ function haveZknd()   -> bool = true
 
 function haveZmmul()  -> bool = true
 
+/* A extension sub-extensions */
+function haveZaamo()  -> bool = haveAtomics()
+function haveZalrsc() -> bool = haveAtomics()
+
 /* Zicond extension support */
 function haveZicond() -> bool = true
+
+/*
+ * Illegal values legalized to least privileged mode supported.
+ * Note: the only valid combinations of supported modes are M, M+U, M+S+U.
+ */
+function lowest_supported_privLevel() -> Privilege =
+  if haveUsrMode() then User else Machine
+
+function have_privLevel(priv : priv_level) -> bool =
+  match priv {
+    0b00 => haveUsrMode(),
+    0b01 => haveSupMode(),
+    0b10 => false,
+    0b11 => true,
+  }
 
 bitfield Mstatush : bits(32) = {
   MBE  : 5,
@@ -205,9 +228,12 @@ bitfield Mstatus : xlenbits = {
 register mstatus : Mstatus
 
 function effectivePrivilege(t : AccessType(ext_access_type), m : Mstatus, priv : Privilege) -> Privilege =
-  if   t != Execute() & m[MPRV] == 0b1
-  then privLevel_of_bits(m[MPP])
-  else priv
+  match t {
+    Execute() => priv,
+    _ =>  if m[MPRV] == 0b1
+          then privLevel_of_bits(m[MPP])
+          else priv
+  }
 
 function get_mstatus_SXL(m : Mstatus) -> arch_xlen = {
   if   sizeof(xlen) == 32
@@ -246,6 +272,10 @@ function legalize_mstatus(o : Mstatus, v : xlenbits) -> Mstatus = {
    * explicitly later.
    */
   let m : Mstatus = Mk_Mstatus(zero_extend(v[22 .. 7] @ 0b0 @ v[5 .. 3] @ 0b0 @ v[1 .. 0]));
+
+  /* Legalize MPP */
+  let m = [m with MPP = if have_privLevel(m[MPP]) then m[MPP]
+                        else privLevel_to_bits(lowest_supported_privLevel())];
 
   /* We don't have any extension context yet. */
   let m = [m with XS = extStatus_to_bits(Off)];
@@ -309,10 +339,15 @@ function haveZfh()     -> bool = (misa[F] == 0b1) & (mstatus[FS] != 0b00)
 /* V extension has to enable both via misa.V as well as mstatus.VS */
 function haveVExt()    -> bool = (misa[V] == 0b1) & (mstatus[VS] != 0b00)
 
+function haveSvinval() -> bool = sys_enable_svinval()
+
+/* Zcb has simple code-size saving instructions. (The Zcb extension depends on the Zca extension.) */
+function haveZcb()     -> bool = sys_enable_zcb()
+
 /* Zhinx, Zfinx and Zdinx extensions (TODO: gate FCSR access on [mhs]stateen0 bit 1 when implemented) */
 function haveZhinx()   -> bool = sys_enable_zfinx()
 function haveZfinx()   -> bool = sys_enable_zfinx()
-function haveZdinx()   -> bool = sys_enable_zfinx() & sizeof(flen) >= 64
+function haveZdinx()   -> bool = sys_enable_zfinx()
 
 /* interrupt processing state */
 
@@ -371,7 +406,7 @@ bitfield Medeleg : xlenbits = {
   SAMO_Page_Fault   : 15,
   Load_Page_Fault   : 13,
   Fetch_Page_Fault  : 12,
-  MEnvCall          : 10,
+  MEnvCall          : 11,
   SEnvCall          : 9,
   UEnvCall          : 8,
   SAMO_Access_Fault : 7,
@@ -766,9 +801,7 @@ function read_seed_csr() -> xlenbits = {
 /* Writes to the seed CSR are ignored */
 function write_seed_csr () -> option(xlenbits) = None()
 
-// menvcfg is 64 bits. senvcfg is SXLEN bits and does not have the two
-// upper fields so for simplicity we can use the same type.
-bitfield Envcfg : bits(64) = {
+bitfield MEnvcfg : bits(64) = {
   // Supervisor TimeCmp Extension
   STCE   : 63,
   // Page Based Memory Types Extension
@@ -787,11 +820,31 @@ bitfield Envcfg : bits(64) = {
   FIOM   : 0,
 }
 
-register menvcfg : Envcfg
-register senvcfg : Envcfg
+bitfield SEnvcfg : xlenbits = {
+  // Cache Block Zero instruction Enable
+  CBZE   : 7,
+  // Cache Block Clean and Flush instruction Enable
+  CBCFE  : 6,
+  // Cache Block Invalidate instruction Enable
+  CBIE   : 5 .. 4,
+  // Reserved WPRI bits.
+  wpri_0 : 3 .. 1,
+  // Fence of I/O implies Memory
+  FIOM   : 0,
+}
 
-function legalize_envcfg(o : Envcfg, v : bits(64)) -> Envcfg = {
-  let v = Mk_Envcfg(v);
+register menvcfg : MEnvcfg
+register senvcfg : SEnvcfg
+
+function legalize_menvcfg(o : MEnvcfg, v : bits(64)) -> MEnvcfg = {
+  let v = Mk_MEnvcfg(v);
+  let o = [o with FIOM = if sys_enable_writable_fiom() then v[FIOM] else 0b0];
+  // Other extensions are not implemented yet so all other fields are read only zero.
+  o
+}
+
+function legalize_senvcfg(o : SEnvcfg, v : xlenbits) -> SEnvcfg = {
+  let v = Mk_SEnvcfg(v);
   let o = [o with FIOM = if sys_enable_writable_fiom() then v[FIOM] else 0b0];
   // Other extensions are not implemented yet so all other fields are read only zero.
   o
@@ -807,85 +860,3 @@ function is_fiom_active() -> bool = {
     User => (menvcfg[FIOM] | senvcfg[FIOM]) == 0b1,
   }
 }
-/* vector csrs */
-register vstart : bits(16) /* use the largest possible length of vstart */
-register vxsat  : bits(1)
-register vxrm   : bits(2)
-register vl     : xlenbits
-register vlenb  : xlenbits
-
-bitfield Vtype  : xlenbits = {
-  vill      : xlen - 1,
-  reserved  : xlen - 2 .. 8,
-  vma       : 7,
-  vta       : 6,
-  vsew      : 5 .. 3,
-  vlmul     : 2 .. 0
-}
-register vtype : Vtype
-
-/* the dynamic selected element width (SEW) */
-/* this returns the power of 2 for SEW */
-val get_sew_pow : unit -> {|3, 4, 5, 6|}
-function get_sew_pow() = {
-  let SEW_pow : {|3, 4, 5, 6|} = match vtype[vsew] {
-    0b000 => 3,
-    0b001 => 4,
-    0b010 => 5,
-    0b011 => 6,
-    _     => {assert(false, "invalid vsew field in vtype"); 0}
-  };
-  SEW_pow
-}
-/* this returns the actual value of SEW */
-val get_sew : unit -> {|8, 16, 32, 64|}
-function get_sew() = {
-  match get_sew_pow() {
-    3 => 8,
-    4 => 16,
-    5 => 32,
-    6 => 64
-  }
-}
-/* this returns the value of SEW in bytes */
-val get_sew_bytes : unit -> {1, 2, 4, 8}
-function get_sew_bytes() = {
-  match get_sew_pow() {
-    3 => 1,
-    4 => 2,
-    5 => 4,
-    6 => 8
-  }
-}
-
-/* the vector register group multiplier (LMUL) */
-/* this returns the power of 2 for LMUL */
-val get_lmul_pow : unit -> range(-3, 3)
-function get_lmul_pow() = {
-  match vtype[vlmul] {
-    0b101 => -3,
-    0b110 => -2,
-    0b111 => -1,
-    0b000 => 0,
-    0b001 => 1,
-    0b010 => 2,
-    0b011 => 3,
-    _     => {assert(false, "invalid vlmul field in vtype"); 0}
-  }
-}
-
-enum agtype = { UNDISTURBED, AGNOSTIC }
-
-val decode_agtype : bits(1) -> agtype
-function decode_agtype(ag) = {
-  match ag {
-    0b0 => UNDISTURBED,
-    0b1 => AGNOSTIC
-  }
-}
-
-val get_vtype_vma : unit -> agtype
-function get_vtype_vma() = decode_agtype(vtype[vma])
-
-val get_vtype_vta : unit -> agtype
-function get_vtype_vta() = decode_agtype(vtype[vta])

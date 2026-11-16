@@ -32,6 +32,16 @@ bool sys_enable_fdext(unit u)
   return rv_enable_fdext;
 }
 
+bool sys_enable_svinval(unit u)
+{
+  return rv_enable_svinval;
+}
+
+bool sys_enable_zcb(unit u)
+{
+  return rv_enable_zcb;
+}
+
 bool sys_enable_zfinx(unit u)
 {
   return rv_enable_zfinx;
@@ -98,7 +108,7 @@ mach_bits plat_rom_size(unit u)
 }
 
 // Provides entropy for the scalar cryptography extension.
-mach_bits plat_get_16_random_bits()
+mach_bits plat_get_16_random_bits(unit u)
 {
   return rv_16_random_bits();
 }
@@ -112,13 +122,6 @@ mach_bits plat_clint_size(unit u)
 {
   return rv_clint_size;
 }
-
-mach_bits plat_uart_base(unit u)
-{ return rv_uart_base; }
-
-mach_bits plat_uart_size(unit u)
-{ return rv_uart_size; }
-
 
 unit load_reservation(mach_bits addr)
 {

@@ -10,15 +10,8 @@
  * overridden by extensions.
  */
 
-/*
 val ext_init_regs : unit -> unit
 function ext_init_regs () = ()
-*/
-
-val ext_init_regs : unit -> unit
-function ext_init_regs () = {
-  misa[A] = 0b1
-}
 
 /*!
 This function is called after above when running rvfi and allows the model
@@ -35,7 +28,7 @@ function ext_rvfi_init () = {
 THIS(csrno, priv, isWrite) allows an extension to block access to csrno,
 at Privilege level priv. It should return true if the access is allowed.
 */
-val ext_check_CSR : (bits(12), Privilege, bool) -> bool
+val ext_check_CSR : (csreg, Privilege, bool) -> bool
 function ext_check_CSR (csrno, p, isWrite) = true
 
 /*!

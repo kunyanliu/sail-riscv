@@ -10,7 +10,7 @@
 /* This file specifies the instructions in the 'Zicsr' extension.     */
 
 /* ****************************************************************** */
-union clause ast = CSR  : (bits(12), regidx, regidx, bool, csrop)
+union clause ast = CSR  : (csreg, regidx, regidx, bool, csrop)
 
 mapping encdec_csrop : csrop <-> bits(2) = {
   CSRRW <-> 0b01,
@@ -21,11 +21,9 @@ mapping encdec_csrop : csrop <-> bits(2) = {
 mapping clause encdec = CSR(csr, rs1, rd, is_imm, op)
   <-> csr @ rs1 @ bool_bits(is_imm) @ encdec_csrop(op) @ rd @ 0b1110011
 
-$ifdef RVFI_DII
-function read_mcycle_value() -> xlenbits = zero_extend(rvfi_read_mcycle_lfsr())
-$else
+/* CHERIoT sail-riscv 122bcb8: the mcycle LFSR exists only in RVFI_DII builds;
+ * the formal spec is a non-DII build, so mcycle reads the counter. */
 function read_mcycle_value() -> xlenbits = mcycle[(sizeof(xlen) - 1) .. 0]
-$endif
 
 function readCSR csr : csreg -> xlenbits = {
   let res : xlenbits =
@@ -55,26 +53,21 @@ function readCSR csr : csreg -> xlenbits = {
 
     // pmpcfgN
     (0x3A @ idx : bits(4),  _) if idx[0] == bitzero | sizeof(xlen) == 32 => pmpReadCfgReg(unsigned(idx)),
+
     // pmpaddrN. Unfortunately the PMP index does not nicely align with the CSR index bits.
     (0x3B @ idx : bits(4),  _) => pmpReadAddrReg(unsigned(0b00 @ idx)),
     (0x3C @ idx : bits(4),  _) => pmpReadAddrReg(unsigned(0b01 @ idx)),
     (0x3D @ idx : bits(4),  _) => pmpReadAddrReg(unsigned(0b10 @ idx)),
     (0x3E @ idx : bits(4),  _) => pmpReadAddrReg(unsigned(0b11 @ idx)),
 
+    (0x747,  _) => mseccfg.bits(),             // mseccfg
+    (0x757, 32) => mseccfgh,                   // mseccfgh
+
     /* machine mode counters */
     (0xB00,  _) => read_mcycle_value(),
     (0xB02,  _) => minstret[(sizeof(xlen) - 1) .. 0],
     (0xB80, 32) => mcycle[63 .. 32],
     (0xB82, 32) => minstret[63 .. 32],
-
-    /* vector */
-    (0x008, _) => zero_extend(vstart),
-    (0x009, _) => zero_extend(vxsat),
-    (0x00A, _) => zero_extend(vxrm),
-    (0x00F, _) => zero_extend(vcsr.bits),
-    (0xC20, _) => vl,
-    (0xC21, _) => vtype.bits,
-    (0xC22, _) => vlenb,
 
     /* trigger/debug */
     (0x7a0,  _) => ~(tselect),  /* this indicates we don't have any trigger support */
@@ -92,7 +85,6 @@ function readCSR csr : csreg -> xlenbits = {
     (0x142,  _) => scause.bits,
     (0x143,  _) => stval,
     (0x144,  _) => lower_mip(mip, mideleg).bits,
-    (0x180,  _) => satp,
 
     /* user mode counters */
     (0xC00,  _) => mcycle[(sizeof(xlen) - 1) .. 0],
@@ -128,10 +120,10 @@ function writeCSR (csr : csreg, value : xlenbits) -> unit = {
     (0x304,  _) => { mie = legalize_mie(mie, value); Some(mie.bits) },
     (0x305,  _) => { Some(set_mtvec(value)) },
     (0x306,  _) => { mcounteren = legalize_mcounteren(mcounteren, value); Some(zero_extend(mcounteren.bits)) },
-    (0x30A, 32) => { menvcfg = legalize_envcfg(menvcfg, menvcfg.bits[63 .. 32] @ value); Some(menvcfg.bits[31 .. 0]) },
-    (0x30A, 64) => { menvcfg = legalize_envcfg(menvcfg, value); Some(menvcfg.bits) },
+    (0x30A, 32) => { menvcfg = legalize_menvcfg(menvcfg, menvcfg.bits[63 .. 32] @ value); Some(menvcfg.bits[31 .. 0]) },
+    (0x30A, 64) => { menvcfg = legalize_menvcfg(menvcfg, value); Some(menvcfg.bits) },
     (0x310, 32) => { Some(mstatush.bits) }, // ignore writes for now
-    (0x31A, 32) => { menvcfg = legalize_envcfg(menvcfg, value @ menvcfg.bits[31 .. 0]); Some(menvcfg.bits[63 .. 32]) },
+    (0x31A, 32) => { menvcfg = legalize_menvcfg(menvcfg, value @ menvcfg.bits[31 .. 0]); Some(menvcfg.bits[63 .. 32]) },
     (0x320,  _) => { mcountinhibit = legalize_mcountinhibit(mcountinhibit, value); Some(zero_extend(mcountinhibit.bits)) },
     (0x340,  _) => { mscratch = value; Some(mscratch) },
     (0x341,  _) => { Some(set_xret_target(Machine, value)) },
@@ -144,6 +136,9 @@ function writeCSR (csr : csreg, value : xlenbits) -> unit = {
       let idx = unsigned(idx);
       pmpWriteCfgReg(idx, value); Some(pmpReadCfgReg(idx))
     },
+
+    (0x747,  _) => { mseccfg = mseccfgWrite(mseccfg, value); Some(mseccfg.bits()) },
+    (0x757, 32) => { Some(mseccfgh) }, // ignore writes for now
 
     // pmpaddrN. Unfortunately the PMP index does not nicely align with the CSR index bits.
     (0x3B @ idx : bits(4),  _) => { let idx = unsigned(0b00 @ idx); pmpWriteAddrReg(idx, value); Some(pmpReadAddrReg(idx)) },
@@ -167,25 +162,15 @@ function writeCSR (csr : csreg, value : xlenbits) -> unit = {
     (0x104,  _) => { mie = legalize_sie(mie, mideleg, value); Some(mie.bits) },
     (0x105,  _) => { Some(set_stvec(value)) },
     (0x106,  _) => { scounteren = legalize_scounteren(scounteren, value); Some(zero_extend(scounteren.bits)) },
-    (0x10A,  _) => { senvcfg = legalize_envcfg(senvcfg, zero_extend(value)); Some(senvcfg.bits[sizeof(xlen) - 1 .. 0]) },
+    (0x10A,  _) => { senvcfg = legalize_senvcfg(senvcfg, zero_extend(value)); Some(senvcfg.bits[sizeof(xlen) - 1 .. 0]) },
     (0x140,  _) => { sscratch = value; Some(sscratch) },
     (0x141,  _) => { Some(set_xret_target(Supervisor, value)) },
     (0x142,  _) => { scause.bits = value; Some(scause.bits) },
     (0x143,  _) => { stval = value; Some(stval) },
     (0x144,  _) => { mip = legalize_sip(mip, mideleg, value); Some(mip.bits) },
-    (0x180,  _) => { satp = legalize_satp(cur_Architecture(), satp, value); Some(satp) },
 
     /* user mode: seed (entropy source). writes are ignored */
     (0x015,  _) => write_seed_csr(),
-
-    /* vector */
-    (0x008, _) => { let vstart_length = get_vlen_pow(); vstart = zero_extend(16, value[(vstart_length - 1) .. 0]); Some(zero_extend(vstart)) },
-    (0x009, _) => { vxsat = value[0 .. 0]; Some(zero_extend(vxsat)) },
-    (0x00A, _) => { vxrm = value[1 .. 0]; Some(zero_extend(vxrm)) },
-    (0x00F, _) => { vcsr.bits = value[2 ..0]; Some(zero_extend(vcsr.bits)) },
-    (0xC20, _) => { vl = value; Some(vl) },
-    (0xC21, _) => { vtype.bits = value; Some(vtype.bits) },
-    (0xC22, _) => { vlenb = value; Some(vlenb) },
 
     _           => ext_write_CSR(csr, value)
   };
@@ -197,10 +182,9 @@ function writeCSR (csr : csreg, value : xlenbits) -> unit = {
 }
 
 function clause execute CSR(csr, rs1, rd, is_imm, op) = {
-  let rs1_val : xlenbits = if is_imm then zero_extend(rs1) else X(rs1);
   let isWrite : bool = match op {
     CSRRW  => true,
-    _      => if is_imm then unsigned(rs1_val) != 0 else unsigned(rs1) != 0
+    _      => unsigned(rs1) != 0
   };
   if not(check_CSR(csr, cur_privilege, isWrite))
   then { handle_illegal(); RETIRE_FAIL }
@@ -209,6 +193,7 @@ function clause execute CSR(csr, rs1, rd, is_imm, op) = {
   else {
     let csr_val = readCSR(csr); /* could have side-effects, so technically shouldn't perform for CSRW[I] with rd == 0 */
     if isWrite then {
+      let rs1_val : xlenbits = if is_imm then zero_extend(rs1) else X(rs1);
       let new_val : xlenbits = match op {
         CSRRW => rs1_val,
         CSRRS => csr_val | rs1_val,
