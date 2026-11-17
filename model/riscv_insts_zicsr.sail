@@ -127,7 +127,11 @@ function writeCSR (csr : csreg, value : xlenbits) -> unit = {
     (0x320,  _) => { mcountinhibit = legalize_mcountinhibit(mcountinhibit, value); Some(zero_extend(mcountinhibit.bits)) },
     (0x340,  _) => { mscratch = value; Some(mscratch) },
     (0x341,  _) => { Some(set_xret_target(Machine, value)) },
-    (0x342,  _) => { mcause.bits = value; Some(mcause.bits) },
+    // kudu-fv: mcause is WLRL; keep only the Interrupt bit and Cause[4:0],
+    // as Kudu and cheriot-ibex do (all legal CHERIoT cause codes fit in 5 bits).
+    (0x342,  _) => { mcause[IsInterrupt] = Mk_Mcause(value)[IsInterrupt];
+                     mcause[Cause]       = zero_extend(value[4 .. 0]);
+                     Some(mcause.bits) },
     (0x343,  _) => { mtval = value; Some(mtval) },
     (0x344,  _) => { mip = legalize_mip(mip, value); Some(mip.bits) },
 
