@@ -475,8 +475,11 @@ function clause execute FENCEI() = { /* __barrier(Barrier_RISCV_i); */ RETIRE_SU
 mapping clause assembly = FENCEI() <-> "fence.i"
 
 /* ****************************************************************** */
-/* kudu-fv: FENCE_TSO, SRET and SFENCE_VMA restored (lowRISC 2e3ab10 removed them);
- * semantics as in CHERIoT-Platform sail-riscv cheriot-dii-read-from-file. */
+/* kudu-fv: FENCE_TSO and SRET restored (lowRISC 2e3ab10 removed them);
+ * semantics as in CHERIoT-Platform sail-riscv cheriot-dii-read-from-file.
+ * SFENCE_VMA is deliberately not restored: upstream retires it as a NOP in
+ * M-mode, but Kudu (like Ibex) decodes it as illegal, and CHERIoT has no
+ * S-mode or address translation.  Without the clause it decodes as ILLEGAL. */
 union clause ast = FENCE_TSO : (bits(4), bits(4))
 
 mapping clause encdec = FENCE_TSO(pred, succ)
@@ -504,22 +507,6 @@ mapping clause encdec = SRET()
 function clause execute SRET() = { handle_illegal(); RETIRE_FAIL }
 
 mapping clause assembly = SRET() <-> "sret"
-
-/* ****************************************************************** */
-union clause ast = SFENCE_VMA : (regidx, regidx)
-
-mapping clause encdec = SFENCE_VMA(rs1, rs2)
-  <-> 0b0001001 @ rs2 @ rs1 @ 0b000 @ 0b00000 @ 0b1110011
-
-/* No TLB in this model: upstream flush_TLB is a no-op without S-mode/VM. */
-function clause execute SFENCE_VMA(rs1, rs2) =
-  match cur_privilege {
-    User => { handle_illegal(); RETIRE_FAIL },
-    _    => RETIRE_SUCCESS
-  }
-
-mapping clause assembly = SFENCE_VMA(rs1, rs2)
-  <-> "sfence.vma" ^ spc() ^ reg_name(rs1) ^ sep() ^ reg_name(rs2)
 
 /* ****************************************************************** */
 union clause ast = ECALL : unit
