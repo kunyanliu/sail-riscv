@@ -573,7 +573,11 @@ function clause execute WFI() =
     Supervisor => if   mstatus[TW] == 0b1
                   then { handle_illegal(); RETIRE_FAIL }
                   else { platform_wfi(); RETIRE_SUCCESS },
-    User       => { handle_illegal(); RETIRE_FAIL }
+    /* kudu-fv: without S-mode, a U-mode WFI traps only when mstatus.TW=1
+     * (privileged spec 3.1.6.6, as Kudu issuer.sv/cheriot-ibex). */
+    User       => if   mstatus[TW] == 0b1
+                  then { handle_illegal(); RETIRE_FAIL }
+                  else { platform_wfi(); RETIRE_SUCCESS }
   }
 
 mapping clause assembly = WFI() <-> "wfi"
