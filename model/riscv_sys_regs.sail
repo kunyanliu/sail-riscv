@@ -274,8 +274,10 @@ function legalize_mstatus(o : Mstatus, v : xlenbits) -> Mstatus = {
   let m : Mstatus = Mk_Mstatus(zero_extend(v[22 .. 7] @ 0b0 @ v[5 .. 3] @ 0b0 @ v[1 .. 0]));
 
   /* Legalize MPP */
+  /* kudu-fv: MPP is WARL; an unsupported value maps to Machine, as Kudu and
+   * cheriot-ibex do (upstream maps it to the lowest supported privilege). */
   let m = [m with MPP = if have_privLevel(m[MPP]) then m[MPP]
-                        else privLevel_to_bits(lowest_supported_privLevel())];
+                        else privLevel_to_bits(Machine)];
 
   /* We don't have any extension context yet. */
   let m = [m with XS = extStatus_to_bits(Off)];
@@ -379,14 +381,15 @@ function legalize_mip(o : Minterrupts, v : xlenbits) -> Minterrupts = {
 }
 
 function legalize_mie(o : Minterrupts, v : xlenbits) -> Minterrupts = {
+  /* kudu-fv: CHERIoT has no S-mode, so SEIE/STIE/SSIE are read-only zero.
+   * Bits 30:16 are the platform fast-interrupt enables, writable in Kudu and
+   * cheriot-ibex (stored only; fast interrupts are not dispatched here). */
+  let m = Mk_Minterrupts([o.bits with 30 .. 16 = v[30 .. 16]]);
   let v = Mk_Minterrupts(v);
-  let m = [o with
+  let m = [m with
     MEI = v[MEI],
     MTI = v[MTI],
-    MSI = v[MSI],
-    SEI = v[SEI],
-    STI = v[STI],
-    SSI = v[SSI]
+    MSI = v[MSI]
   ];
   /* The U-mode bits will be modified if we have the 'N' extension. */
   if haveUsrMode() & haveNExt() then {

@@ -275,6 +275,10 @@ function checked_mem_write forall 'n, 0 < 'n <= max_mem_access . (
 
   let wk = write_kind_of_flags(aq, rl, con);
 
+  /* kudu-fv: keep the extension hook (CHERIoT lowers MSHWM on stores); it
+   * always returns Ext_PhysAddr_OK in CHERIoT. */
+  let _ : Ext_PhysAddr_Check = ext_check_phys_mem_write(wk, paddr, width, data, meta);
+
   let (fst_data, fst_be, snd_data, snd_be) = (match width {
     1 => split_bits_byte(data, paddr[1..0]),
     2 => split_bits_half(data, paddr[1..0]),
