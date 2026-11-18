@@ -268,9 +268,12 @@ function dispatchInterrupt(priv : Privilege) -> option((InterruptType, Privilege
   /* If we don't have different privilege levels, we don't need to check delegation.
    * Absence of U-mode implies absence of S-mode.
    */
-  assert(priv == Machine, "invalid current privilege");
-  /* CHERIoT sail-riscv 4b215f1: honour mstatus.MIE in the M-only case. */
-  if mstatus[MIE] == 0b1 then {
+  /* CHERIoT sail-riscv 4b215f1: honour mstatus.MIE in the M-only case.
+   * kudu-fv: CHERIoT is M/U without S or N, so every interrupt is taken in
+   * M-mode. M interrupts are always enabled below M-mode, regardless of
+   * mstatus.MIE (privileged spec 3.1.6.1, as Kudu/cheriot-ibex); upstream
+   * asserted priv == Machine here instead. */
+  if priv != Machine | mstatus[MIE] == 0b1 then {
     let enabled_pending = mip.bits & mie.bits;
     match findPendingInterrupt(enabled_pending) {
       Some(i) => let r = (i, Machine) in Some(r),
