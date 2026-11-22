@@ -354,6 +354,8 @@ function haveZdinx()   -> bool = sys_enable_zfinx()
 /* interrupt processing state */
 
 bitfield Minterrupts : xlenbits = {
+  fastI : 30 .. 16, /* kudu-fv: platform fast interrupts */
+
   MEI : 11, /* external interrupts */
   SEI : 9,
   UEI : 8,
@@ -383,7 +385,7 @@ function legalize_mip(o : Minterrupts, v : xlenbits) -> Minterrupts = {
 function legalize_mie(o : Minterrupts, v : xlenbits) -> Minterrupts = {
   /* kudu-fv: CHERIoT has no S-mode, so SEIE/STIE/SSIE are read-only zero.
    * Bits 30:16 are the platform fast-interrupt enables, writable in Kudu and
-   * cheriot-ibex (stored only; fast interrupts are not dispatched here). */
+   * cheriot-ibex (dispatched by findPendingInterrupt). */
   let m = Mk_Minterrupts([o.bits with 30 .. 16 = v[30 .. 16]]);
   let v = Mk_Minterrupts(v);
   let m = [m with

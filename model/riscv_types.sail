@@ -149,11 +149,16 @@ enum InterruptType = {
   I_M_Timer,
   I_U_External,
   I_S_External,
-  I_M_External
+  I_M_External,
+
+  /* kudu-fv: platform fast interrupts (mip/mie 30:16), as cheriot-ibex/Kudu */
+  I_Fast
 }
 
-val interruptType_to_bits : InterruptType -> exc_code
-function interruptType_to_bits (i) =
+type FastInterruptId = range(0, 14)
+
+val interruptType_to_bits : (InterruptType, FastInterruptId) -> exc_code
+function interruptType_to_bits (i, fast) =
   match (i) {
     I_U_Software => 0x00,
     I_S_Software => 0x01,
@@ -163,7 +168,8 @@ function interruptType_to_bits (i) =
     I_M_Timer    => 0x07,
     I_U_External => 0x08,
     I_S_External => 0x09,
-    I_M_External => 0x0b
+    I_M_External => 0x0b,
+    I_Fast       => 0x10 + fast
   }
 
 /* architectural exception definitions */
