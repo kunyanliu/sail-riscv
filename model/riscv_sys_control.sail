@@ -159,7 +159,11 @@ function check_CSR(csr : csreg, p : Privilege, isWrite : bool) -> bool =
 val speculate_conditional = monadic {ocaml: "Platform.speculate_conditional", interpreter: "excl_res", c: "speculate_conditional", lem: "speculate_conditional_success"} : unit -> bool
 
 val load_reservation = {ocaml: "Platform.load_reservation", interpreter: "Platform.load_reservation", c: "load_reservation", lem: "load_reservation"} : xlenbits -> unit
-val match_reservation = {ocaml: "Platform.match_reservation", interpreter: "Platform.match_reservation", lem: "match_reservation", c: "match_reservation"} : xlenbits -> bool
+/* kudu-fv: the memory system holds the reservation; the SV build turns this
+ * into an input port (-sv-fun2wires match_reservation) driven by the SC
+ * response (Kudu data_sc_fail_i). */
+val match_reservation : xlenbits -> bool
+function match_reservation(addr) = true
 val cancel_reservation = {ocaml: "Platform.cancel_reservation", interpreter: "Platform.cancel_reservation", c: "cancel_reservation", lem: "cancel_reservation"} : unit -> unit
 
 /* Exception delegation: given an exception and the privilege at which

@@ -145,9 +145,12 @@ function haveZbs()  -> bool = true
 function haveZfa()  -> bool = true
 
 /* Scalar Cryptography extensions support. */
-function haveZbkb() -> bool = true
+/* kudu-fv: Zbkb and Zbkx are off (Kudu implements Zba/Zbb/Zbc/Zbs only, so
+ * pack, packh, brev8, zip, unzip, xperm4 and xperm8 are illegal); the shared
+ * Zbb/Zbkb and Zbc/Zbkc encodings stay legal through haveZbb/haveZbc. */
+function haveZbkb() -> bool = false
 function haveZbkc() -> bool = true
-function haveZbkx() -> bool = true
+function haveZbkx() -> bool = false
 
 /* Cryptography extension support. Note these will need updating once */
 /* Sail can be dynamically configured with different extension support */
