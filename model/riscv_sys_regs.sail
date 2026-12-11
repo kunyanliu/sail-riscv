@@ -155,7 +155,9 @@ function haveZbkx() -> bool = false
 /* Cryptography extension support. Note these will need updating once */
 /* Sail can be dynamically configured with different extension support */
 /* and have dynamic changes of XLEN via S/UXL */
-function haveZkr()    -> bool = true
+/* kudu-fv: Zkr is off (Kudu has no entropy source), so the seed CSR (0x015)
+ * is not defined (is_CSR_defined) and any access to it is illegal. */
+function haveZkr()    -> bool = false
 function haveZksh()   -> bool = true
 function haveZksed()  -> bool = true
 function haveZknh()   -> bool = true
